@@ -351,6 +351,16 @@ fn valid_model(model: &str) -> bool {
         .all(|c| c.is_ascii_alphanumeric() || "-_.:/".contains(c))
 }
 
+/// Copilot also sends its own notices as answer text ("Info: Disabled tools:
+/// …"), with no message id; the answer's own chunks carry one.
+fn is_cli_notice(update: &Value) -> bool {
+    let text = update
+        .pointer("/content/text")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    update.get("messageId").is_none() && (text.starts_with("Info: ") || text.starts_with("Warning: "))
+}
+
 /// Copilot's model list, one entry per id. It lists "auto" twice, once
 /// without a cost; the entry with a cost wins.
 fn parse_models(available: Option<&Value>) -> Vec<CopilotModel> {
@@ -391,9 +401,11 @@ impl Connection {
         std::fs::create_dir_all(&workdir).map_err(|e| format!("Couldn't create Copilot's working folder: {e}"))?;
 
         let mut cmd = command_for(cli);
+        // No --no-auto-update: it makes the CLI ignore versions `copilot update`
+        // has fetched and run the one first installed, so EchoIdeal would lag
+        // behind the user's terminal (and the version its settings show).
         cmd.args([
             "--acp",
-            "--no-auto-update",
             "--available-tools=",
             "--deny-tool=shell",
             "--deny-tool=write",
@@ -510,7 +522,7 @@ impl Connection {
                         (Some("session/update"), None) => {
                             let update = msg.pointer("/params/update");
                             let kind = update.and_then(|u| u.get("sessionUpdate")).and_then(Value::as_str);
-                            if kind != Some("agent_message_chunk") {
+                            if kind != Some("agent_message_chunk") || update.is_some_and(is_cli_notice) {
                                 continue;
                             }
                             let text = update
@@ -1125,6 +1137,21 @@ mod tests {
 
         assert_eq!(stop, "end_turn");
         assert!(text.to_lowercase().contains("red"), "answer: {text}");
+    }
+
+    #[test]
+    fn copilot_notices_are_not_part_of_the_answer() {
+        let notice = json!({
+            "sessionUpdate": "agent_message_chunk",
+            "content": { "type": "text", "text": "Info: Disabled tools: create, edit" }
+        });
+        let answer = json!({
+            "sessionUpdate": "agent_message_chunk",
+            "content": { "type": "text", "text": "Info: the meeting starts at 3." },
+            "messageId": "cebe308e"
+        });
+        assert!(is_cli_notice(&notice));
+        assert!(!is_cli_notice(&answer), "answer text starting with Info: stays");
     }
 
     #[test]

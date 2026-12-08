@@ -5,7 +5,13 @@ import {
   STORAGE_KEYS,
   PREMIUM_FEATURES_ENABLED,
 } from "@/config";
-import { getPlatform, safeLocalStorage, trackAppStart } from "@/lib";
+import {
+  getPlatform,
+  recallProviderVariables,
+  rememberProviderVariables,
+  safeLocalStorage,
+  trackAppStart,
+} from "@/lib";
 import { getShortcutsConfig } from "@/lib/storage";
 import {
   getCustomizableState,
@@ -509,22 +515,32 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     checkImageSupport();
   }, [echoidealApiEnabled, selectedAIProvider.provider]);
 
-  // Sync selected AI to localStorage
+  // Sync selected AI to localStorage, and remember its values for switching back
   useEffect(() => {
     if (selectedAIProvider.provider) {
       safeLocalStorage.setItem(
         STORAGE_KEYS.SELECTED_AI_PROVIDER,
         JSON.stringify(selectedAIProvider)
       );
+      rememberProviderVariables(
+        "ai",
+        selectedAIProvider.provider,
+        selectedAIProvider.variables
+      );
     }
   }, [selectedAIProvider]);
 
-  // Sync selected STT to localStorage
+  // Sync selected STT to localStorage, and remember its values for switching back
   useEffect(() => {
     if (selectedSttProvider.provider) {
       safeLocalStorage.setItem(
         STORAGE_KEYS.SELECTED_STT_PROVIDER,
         JSON.stringify(selectedSttProvider)
+      );
+      rememberProviderVariables(
+        "stt",
+        selectedSttProvider.provider,
+        selectedSttProvider.variables
       );
     }
   }, [selectedSttProvider]);
@@ -568,7 +584,11 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     setSelectedAIProvider((prev) => ({
       ...prev,
       provider,
-      variables,
+      // Switching providers brings back the key and model last used with it
+      variables:
+        provider !== prev.provider
+          ? { ...recallProviderVariables("ai", provider), ...variables }
+          : variables,
     }));
   };
 
@@ -585,7 +605,15 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       return;
     }
 
-    setSelectedSttProvider((prev) => ({ ...prev, provider, variables }));
+    setSelectedSttProvider((prev) => ({
+      ...prev,
+      provider,
+      // Switching providers brings back the key and model last used with it
+      variables:
+        provider !== prev.provider
+          ? { ...recallProviderVariables("stt", provider), ...variables }
+          : variables,
+    }));
   };
 
   // Toggle handlers

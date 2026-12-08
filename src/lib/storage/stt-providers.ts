@@ -1,5 +1,6 @@
 import { STORAGE_KEYS } from "@/config";
 import { TYPE_PROVIDER } from "@/types";
+import { forgetProviderVariables } from "./provider-memory.storage";
 
 export function getCustomSttProviders(): TYPE_PROVIDER[] {
   try {
@@ -70,6 +71,7 @@ export function removeCustomSttProvider(id: string): boolean {
     const filtered = providers.filter((p) => p.id !== id);
     if (filtered.length === providers.length) return false;
     setCustomSttProviders(filtered);
+    forgetProviderVariables("stt", id);
     return true;
   } catch (error) {
     console.error("Error removing custom STT provider:", error);

@@ -10,6 +10,9 @@ export const STORAGE_KEYS = {
   CUSTOM_SPEECH_PROVIDERS: "curl_custom_speech_providers",
   SELECTED_AI_PROVIDER: "curl_selected_ai_provider",
   SELECTED_STT_PROVIDER: "curl_selected_stt_provider",
+  // Values (API key, model…) last used with each provider, keyed by provider id
+  AI_PROVIDER_MEMORY: "curl_ai_provider_memory",
+  STT_PROVIDER_MEMORY: "curl_stt_provider_memory",
   SYSTEM_AUDIO_CONTEXT: "system_audio_context",
   SYSTEM_AUDIO_QUICK_ACTIONS: "system_audio_quick_actions",
   CUSTOMIZABLE: "customizable",

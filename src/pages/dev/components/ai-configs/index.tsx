@@ -8,7 +8,7 @@ import { defineSettings } from "@/lib/settings-index";
 defineSettings("/ai-and-speech", {
   "ai-provider": {
     title: "AI provider",
-    keywords: "ai model llm openai anthropic claude gpt gemini groq",
+    keywords: "ai model llm openai anthropic claude gpt gemini groq nvidia nim",
   },
   "ai-key": {
     title: "API key",

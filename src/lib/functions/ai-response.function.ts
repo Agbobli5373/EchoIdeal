@@ -51,7 +51,10 @@ const corsBlockedOrigins = new Set<string>();
  * sending them: when that fails the request itself was never sent, and retrying it
  * doesn't send it twice.
  */
-async function fetchProvider(url: string, init: RequestInit): Promise<Response> {
+export async function fetchProvider(
+  url: string,
+  init: RequestInit
+): Promise<Response> {
   let origin: string | undefined;
   try {
     origin = new URL(url).origin;

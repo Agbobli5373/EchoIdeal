@@ -1,5 +1,6 @@
 import { STORAGE_KEYS } from "@/config";
 import { TYPE_PROVIDER } from "@/types";
+import { forgetProviderVariables } from "./provider-memory.storage";
 
 export function getCustomAiProviders(): TYPE_PROVIDER[] {
   try {
@@ -74,6 +75,7 @@ export function removeCustomAiProvider(id: string): boolean {
     const filtered = providers.filter((p) => p.id !== id);
     if (filtered.length === providers.length) return false; // No removal happened
     setCustomAiProviders(filtered);
+    forgetProviderVariables("ai", id);
     return true;
   } catch (error) {
     console.error("Error removing custom AI provider:", error);

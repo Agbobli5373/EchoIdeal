@@ -1,3 +1,6 @@
+// The provider backed by the user's GitHub Copilot CLI.
+export const COPILOT_PROVIDER_ID = "copilot";
+
 export const AI_PROVIDERS = [
   {
     id: "openai",
@@ -139,6 +142,18 @@ export const AI_PROVIDERS = [
     "messages": [{"role": "system", "content": "{{SYSTEM_PROMPT}}"}, {"role": "user", "content": [{"type": "text", "text": "{{TEXT}}"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,{{IMAGE}}"}}]}]
   }'`,
     responseContentPath: "choices[0].message.content",
+    streaming: true,
+  },
+  {
+    // Runs on the user's own GitHub Copilot CLI and sign-in, not over HTTP: see
+    // lib/functions/copilot.function.ts and src-tauri/src/copilot.rs. The curl is
+    // only a placeholder; {{IMAGE}} marks that it accepts screenshots.
+    id: COPILOT_PROVIDER_ID,
+    curl: `curl copilot://local \\
+  -d '{
+    "messages": [{"role": "user", "content": [{"type": "text", "text": "{{TEXT}}"}, {"type": "image", "data": "{{IMAGE}}"}]}]
+  }'`,
+    responseContentPath: "",
     streaming: true,
   },
 ];

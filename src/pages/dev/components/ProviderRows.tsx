@@ -3,6 +3,7 @@ import curl2Json from "@bany/curl-to-json";
 import { TrashIcon } from "lucide-react";
 import { Button, Input, Selection, SettingsRow } from "@/components";
 import { TYPE_PROVIDER } from "@/types";
+import { COPILOT_PROVIDER_ID } from "@/config";
 
 // "api_version" → "Api version"
 const sentenceCase = (key: string) => {
@@ -65,10 +66,16 @@ export const ProviderRows = ({
         desc={
           <>
             {providerDesc}
-            {request && (
-              <span className="mt-0.5 block truncate font-mono text-[11px]">
-                {request.method || "POST"} {request.url || "Invalid endpoint"}
+            {current?.id === COPILOT_PROVIDER_ID ? (
+              <span className="mt-0.5 block">
+                Runs on your GitHub Copilot CLI and plan.
               </span>
+            ) : (
+              request && (
+                <span className="mt-0.5 block truncate font-mono text-[11px]">
+                  {request.method || "POST"} {request.url || "Invalid endpoint"}
+                </span>
+              )
             )}
           </>
         }

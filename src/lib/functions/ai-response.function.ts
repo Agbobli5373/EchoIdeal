@@ -19,6 +19,8 @@ import { shouldUseEchoIdealAPI } from "./echoideal.api";
 import { CHUNK_POLL_INTERVAL_MS } from "../chat-constants";
 import { getResponseSettings, RESPONSE_LENGTHS, LANGUAGES } from "@/lib";
 import { MARKDOWN_FORMATTING_INSTRUCTIONS } from "@/config/constants";
+import { COPILOT_PROVIDER_ID } from "@/config/ai-providers.constants";
+import { COPILOT_ERROR_PREFIX, fetchCopilotResponse } from "./copilot.function";
 import { getActiveKnowledgeDocuments } from "../database/knowledge.action";
 import { buildKnowledgePrompt } from "../knowledge/grounding";
 import { findKnowledgeExcerpts } from "../knowledge/search";
@@ -33,6 +35,7 @@ const ERROR_CHUNK_PREFIXES = [
   "Streaming not supported",
   "Error reading stream",
   "EchoIdeal API Error",
+  COPILOT_ERROR_PREFIX,
 ];
 
 export function isAIErrorText(text: string): boolean {
@@ -314,6 +317,18 @@ export async function* fetchAIResponse(params: {
     }
     if (!selectedProvider) {
       throw new Error(`Selected provider not provided`);
+    }
+
+    if (provider.id === COPILOT_PROVIDER_ID) {
+      yield* fetchCopilotResponse({
+        variables: selectedProvider.variables ?? {},
+        systemPrompt: enhancedSystemPrompt,
+        history,
+        userMessage,
+        imagesBase64,
+        signal,
+      });
+      return;
     }
 
     let curlJson;

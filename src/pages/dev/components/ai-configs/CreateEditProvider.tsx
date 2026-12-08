@@ -11,6 +11,7 @@ import { SaveIcon } from "lucide-react";
 import { useCustomAiProviders } from "@/hooks";
 import { useApp } from "@/contexts";
 import { cn } from "@/lib/utils";
+import { COPILOT_PROVIDER_ID } from "@/config";
 
 interface CreateEditProviderProps {
   customProviderHook?: ReturnType<typeof useCustomAiProviders>;
@@ -48,7 +49,11 @@ export const CreateEditProvider = ({
             <div className="w-[120px]">
               <Selection
                 options={allAiProviders
-                  ?.filter((provider) => !provider?.isCustom)
+                  // Copilot isn't an HTTP request, so it can't be a curl template.
+                  ?.filter(
+                    (provider) =>
+                      !provider?.isCustom && provider?.id !== COPILOT_PROVIDER_ID
+                  )
                   .map((provider) => {
                     return {
                       label: provider?.id || "AI Provider",

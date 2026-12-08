@@ -53,7 +53,7 @@ Most AI copilots will put words in your mouth. EchoIdeal starts from yours.
 - **Hidden from screen shares and recordings.** The overlay floats over your call; the people you share your screen with don't see it.
 - **No bot joins your call.** EchoIdeal listens to your computer's audio instead of connecting to the meeting.
 - **Your history stays with you.** Meetings, transcripts, Recaps and chats are stored locally in SQLite.
-- **Bring your own model.** OpenAI, Claude, Gemini, Grok and custom providers, or a local model through [Ollama](https://ollama.com).
+- **Bring your own model.** OpenAI, Claude, Gemini, Grok and custom providers, a local model through [Ollama](https://ollama.com), or your GitHub Copilot plan through the [Copilot CLI](https://docs.github.com/copilot/how-tos/copilot-cli).
 
 ## Download
 

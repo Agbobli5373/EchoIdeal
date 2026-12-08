@@ -2,6 +2,7 @@
 mod activate;
 mod api;
 mod capture;
+mod copilot;
 mod db;
 mod shortcuts;
 mod window;
@@ -42,6 +43,7 @@ pub fn run() {
         )
         .manage(AudioState::default())
         .manage(CaptureState::default())
+        .manage(copilot::CopilotState::default())
         .manage(shortcuts::WindowVisibility {
             is_hidden: Mutex::new(false),
         })
@@ -155,6 +157,11 @@ pub fn run() {
             activate::secure_storage_remove,
             api::transcribe_audio,
             api::chat_stream_response,
+            copilot::copilot_status,
+            copilot::copilot_models,
+            copilot::copilot_prompt,
+            copilot::copilot_cancel,
+            copilot::copilot_stop,
             api::fetch_models,
             api::fetch_prompts,
             api::create_system_prompt,

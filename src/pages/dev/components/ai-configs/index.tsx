@@ -25,6 +25,11 @@ defineSettings("/ai-and-speech", {
     group: "AI provider",
     keywords: "github copilot cli login sign in",
   },
+  "ai-credit-cap": {
+    title: "Monthly credit cap",
+    group: "AI provider",
+    keywords: "copilot ai credits limit budget spending cost",
+  },
   "ai-curl": {
     title: "Add a custom provider",
     group: "Custom AI providers",

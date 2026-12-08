@@ -4,9 +4,37 @@ import { Button, Input, Selection, SettingsRow } from "@/components";
 import {
   CopilotModel,
   CopilotStatus,
+  CopilotUsage,
   getCopilotModels,
   getCopilotStatus,
+  getCopilotUsage,
+  parseCreditCap,
 } from "@/lib/functions/copilot.function";
+
+const formatCredits = (credits: number) =>
+  credits.toLocaleString(undefined, { maximumFractionDigits: 2 });
+
+// "AI credits used this month: 12.4 of 500, over 35 answers (about US$0.12)."
+function usageText(usage: CopilotUsage | null, capText: string): string {
+  let cap: number | null = null;
+  try {
+    cap = parseCreditCap(capText);
+  } catch {
+    return "Enter a number of AI credits (1 credit is US$0.01), or leave it empty for no cap.";
+  }
+  const capPart = cap
+    ? " Once the cap is reached, the answer that crosses it finishes and the next one is refused until next month."
+    : " Leave it empty for no cap.";
+  if (!usage) return `Copilot’s spending through EchoIdeal, counted per calendar month.${capPart}`;
+  const used = `${formatCredits(usage.credits)}${cap ? ` of ${formatCredits(cap)}` : ""}`;
+  const answers = usage.answers === 1 ? "1 answer" : `${usage.answers} answers`;
+  const dollars = (usage.credits / 100).toLocaleString(undefined, {
+    style: "currency",
+    currency: "USD",
+    maximumFractionDigits: 2,
+  });
+  return `Used this month: ${used} AI credits over ${answers} (about ${dollars}).${capPart}`;
+}
 
 type SelectedProvider = {
   provider: string;
@@ -18,8 +46,8 @@ const DEFAULT_MODEL = "auto";
 
 /**
  * The rows for the GitHub Copilot provider: whether the CLI is installed, which
- * model to use, and where the CLI is if EchoIdeal can't find it. Nothing here
- * sends a prompt, so loading the models costs no credits.
+ * model to use, a monthly AI credit cap, and where the CLI is if EchoIdeal can't
+ * find it. Nothing here sends a prompt, so loading the models costs no credits.
  */
 export const CopilotRows = ({
   selected,
@@ -34,6 +62,13 @@ export const CopilotRows = ({
   const [models, setModels] = useState<CopilotModel[]>([]);
   const [modelsError, setModelsError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [usage, setUsage] = useState<CopilotUsage | null>(null);
+  const creditCap = selected.variables?.credit_cap ?? "";
+
+  const loadUsage = useCallback(() => {
+    getCopilotUsage().then(setUsage).catch(console.error);
+  }, []);
+  useEffect(loadUsage, [loadUsage]);
 
   const setValue = (key: string, value: string) =>
     onSelect({ ...selected, variables: { ...selected.variables, [key]: value } });
@@ -101,7 +136,10 @@ export const CopilotRows = ({
             size="icon"
             variant="ghost"
             className="size-8 text-muted-foreground"
-            onClick={refresh}
+            onClick={() => {
+              refresh();
+              loadUsage();
+            }}
             disabled={loading}
             title="Check again"
             aria-label="Check the Copilot CLI again"
@@ -125,6 +163,22 @@ export const CopilotRows = ({
             onChange={(value) => setValue("model", value)}
             size="sm"
             className="w-60"
+          />
+        }
+      />
+
+      <SettingsRow
+        id="ai-credit-cap"
+        title="Monthly credit cap"
+        desc={usageText(usage, creditCap)}
+        control={
+          <Input
+            className="h-8 w-60"
+            inputMode="decimal"
+            placeholder="No cap"
+            aria-label="Monthly AI credit cap"
+            value={creditCap}
+            onChange={(e) => setValue("credit_cap", e.target.value)}
           />
         }
       />

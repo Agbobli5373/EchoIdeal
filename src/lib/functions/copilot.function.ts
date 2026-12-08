@@ -29,7 +29,40 @@ type StreamChunk = {
   error?: string;
 };
 
+export type CopilotUsage = {
+  month: string;
+  /** AI credits (1 credit = US$0.01) Copilot answers have cost this month. */
+  credits: number;
+  premiumRequests: number;
+  answers: number;
+};
+
 const blankToNull = (value?: string) => value?.trim() || null;
+
+/** The user's local calendar month, "2026-12": the credit cap counts within it. */
+export function currentMonth(date = new Date()): string {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
+}
+
+/**
+ * The monthly credit cap from the provider's settings: a number of AI credits, or
+ * null for none. Anything else is an error rather than no cap.
+ */
+export function parseCreditCap(value?: string): number | null {
+  const text = value?.trim();
+  if (!text) return null;
+  const cap = Number(text);
+  if (!Number.isFinite(cap) || cap <= 0) {
+    throw new Error(
+      `The monthly credit cap "${text}" isn't a number of AI credits. Fix it in AI & speech settings.`
+    );
+  }
+  return cap;
+}
+
+export function getCopilotUsage(month = currentMonth()): Promise<CopilotUsage> {
+  return invoke<CopilotUsage>("copilot_usage", { month });
+}
 
 export function getCopilotStatus(cliPath?: string): Promise<CopilotStatus> {
   return invoke<CopilotStatus>("copilot_status", {
@@ -76,6 +109,14 @@ export async function* fetchCopilotResponse(params: {
     params;
   if (signal?.aborted) return;
 
+  let creditCap: number | null;
+  try {
+    creditCap = parseCreditCap(variables.credit_cap);
+  } catch (e) {
+    yield `${COPILOT_ERROR_PREFIX}: ${e instanceof Error ? e.message : e}`;
+    return;
+  }
+
   const requestId = crypto.randomUUID();
   const queue: string[] = [];
   let finished = false;
@@ -104,15 +145,19 @@ export async function* fetchCopilotResponse(params: {
 
   try {
     invoke("copilot_prompt", {
-      requestId,
-      cliPath: blankToNull(variables.cli_path),
-      model: blankToNull(variables.model),
-      systemPrompt,
-      userMessage,
-      history: history
-        .filter((m) => m.role === "user" || m.role === "assistant")
-        .map((m) => ({ role: m.role, content: messageText(m.content) })),
-      images: imagesBase64,
+      request: {
+        requestId,
+        cliPath: blankToNull(variables.cli_path),
+        model: blankToNull(variables.model),
+        creditCap,
+        month: currentMonth(),
+        systemPrompt,
+        userMessage,
+        history: history
+          .filter((m) => m.role === "user" || m.role === "assistant")
+          .map((m) => ({ role: m.role, content: messageText(m.content) })),
+        images: imagesBase64,
+      },
     }).catch((e) => {
       // The backend ends every request with a done event; this covers a call that
       // never reached it.

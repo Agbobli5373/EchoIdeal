@@ -98,6 +98,8 @@ struct Connection {
     supports_images: AtomicBool,
     spare_session: Mutex<Option<String>>,
     models: std::sync::Mutex<Option<CopilotModels>>,
+    /// What each session has cost so far, from Copilot's usage events.
+    usage: UsageMap,
 }
 
 #[derive(Default)]
@@ -105,6 +107,121 @@ pub struct CopilotState {
     conn: Mutex<Option<Arc<Connection>>>,
     /// Prompts in progress: request id → (connection, session id).
     active: std::sync::Mutex<HashMap<String, (Arc<Connection>, String)>>,
+    /// Serialises reads and writes of the usage file.
+    ledger: std::sync::Mutex<()>,
+}
+
+// ---------- the credit cap ----------
+//
+// Copilot's own --max-ai-credits caps one session, and EchoIdeal opens a
+// session per answer, so EchoIdeal keeps its own monthly total instead. Each
+// session's cost comes from Copilot's `session.usage_checkpoint` event. Like
+// Copilot's cap it's soft: an answer's cost is known only once it's done, so
+// the answer that crosses the cap finishes and the next one is refused.
+
+const NANO_AIU_PER_CREDIT: f64 = 1_000_000_000.0;
+
+type UsageMap = Arc<std::sync::Mutex<HashMap<String, SessionUsage>>>;
+
+/// One session's cost, as Copilot reports it.
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+struct SessionUsage {
+    nano_aiu: u64,
+    premium_requests: f64,
+}
+
+/// Copilot spending through EchoIdeal in one calendar month.
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageLedger {
+    /// The user's local month, "2026-12".
+    month: String,
+    nano_aiu: u64,
+    premium_requests: f64,
+    answers: u32,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CopilotUsage {
+    month: String,
+    credits: f64,
+    premium_requests: f64,
+    answers: u32,
+}
+
+impl UsageLedger {
+    /// The ledger as it stands for `month`: a new month starts from zero.
+    fn for_month(self, month: &str) -> Self {
+        if self.month == month {
+            self
+        } else {
+            UsageLedger { month: month.to_string(), ..Default::default() }
+        }
+    }
+
+    fn credits(&self) -> f64 {
+        self.nano_aiu as f64 / NANO_AIU_PER_CREDIT
+    }
+
+    fn add(&mut self, usage: SessionUsage) {
+        self.nano_aiu = self.nano_aiu.saturating_add(usage.nano_aiu);
+        self.premium_requests += usage.premium_requests;
+        self.answers += 1;
+    }
+
+    /// Why a new answer is refused, if the cap is used up.
+    fn over_cap(&self, cap: Option<f64>) -> Option<String> {
+        let cap = cap.filter(|c| *c > 0.0)?;
+        (self.credits() >= cap).then(|| {
+            format!(
+                "Copilot has used {:.2} of the {} AI credits you allowed EchoIdeal this month. \
+                 Raise the cap in AI & speech settings, or wait until next month.",
+                self.credits(),
+                cap
+            )
+        })
+    }
+
+    fn summary(&self) -> CopilotUsage {
+        CopilotUsage {
+            month: self.month.clone(),
+            credits: self.credits(),
+            premium_requests: self.premium_requests,
+            answers: self.answers,
+        }
+    }
+}
+
+fn valid_month(month: &str) -> bool {
+    let bytes = month.as_bytes();
+    bytes.len() == 7
+        && bytes[4] == b'-'
+        && bytes.iter().enumerate().all(|(i, b)| i == 4 || b.is_ascii_digit())
+}
+
+fn ledger_path(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(app
+        .path()
+        .app_local_data_dir()
+        .map_err(|e| e.to_string())?
+        .join("copilot-usage.json"))
+}
+
+fn read_ledger(path: &Path, month: &str) -> UsageLedger {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<UsageLedger>(&text).ok())
+        .unwrap_or_default()
+        .for_month(month)
+}
+
+fn write_ledger(path: &Path, ledger: &UsageLedger) -> Result<(), String> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let text = serde_json::to_string_pretty(ledger).map_err(|e| e.to_string())?;
+    std::fs::write(path, text).map_err(|e| format!("Couldn't save Copilot usage: {e}"))
 }
 
 fn lock<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -307,6 +424,7 @@ impl Connection {
 
         let pending: PendingMap = Default::default();
         let streams: StreamMap = Default::default();
+        let usage: UsageMap = Default::default();
         let alive = Arc::new(AtomicBool::new(true));
         let stderr_tail: Arc<std::sync::Mutex<VecDeque<String>>> = Default::default();
         let (to_agent_tx, mut to_agent_rx) = mpsc::unbounded_channel::<Value>();
@@ -330,6 +448,7 @@ impl Connection {
         {
             let pending = pending.clone();
             let streams = streams.clone();
+            let usage = usage.clone();
             let alive = alive.clone();
             let to_agent = to_agent_tx.clone();
             tokio::spawn(async move {
@@ -406,6 +525,28 @@ impl Connection {
                                 }
                             }
                         }
+                        // Copilot's runtime events: only what a session has cost.
+                        (Some("github.com/copilot/sessionEvent"), None) => {
+                            let params = msg.get("params");
+                            let kind = params.and_then(|p| p.get("type")).and_then(Value::as_str);
+                            let session = params.and_then(|p| p.get("sessionId")).and_then(Value::as_str);
+                            if let (Some("session.usage_checkpoint"), Some(session)) = (kind, session) {
+                                let data = params.and_then(|p| p.get("data"));
+                                let total = SessionUsage {
+                                    nano_aiu: data
+                                        .and_then(|d| d.get("totalNanoAiu"))
+                                        .and_then(Value::as_f64)
+                                        .map(|n| n.max(0.0) as u64)
+                                        .unwrap_or(0),
+                                    premium_requests: data
+                                        .and_then(|d| d.get("totalPremiumRequests"))
+                                        .and_then(Value::as_f64)
+                                        .unwrap_or(0.0),
+                                };
+                                // Totals for the session so far: the latest one counts.
+                                lock(&usage).insert(session.to_string(), total);
+                            }
+                        }
                         _ => {}
                     }
                 }
@@ -432,6 +573,7 @@ impl Connection {
             supports_images: AtomicBool::new(false),
             spare_session: Mutex::new(None),
             models: std::sync::Mutex::new(None),
+            usage,
         });
 
         // Writes the replies to the agent's own requests.
@@ -452,7 +594,10 @@ impl Connection {
                     "protocolVersion": ACP_PROTOCOL_VERSION,
                     "clientCapabilities": {
                         "fs": { "readTextFile": false, "writeTextFile": false },
-                        "terminal": false
+                        "terminal": false,
+                        // Copilot's opt-in runtime events: the usage checkpoints
+                        // the credit cap counts.
+                        "_meta": { "github.com/copilot": { "events": ["session.usage_checkpoint"] } }
                     },
                     "clientInfo": { "name": "echoideal", "version": env!("CARGO_PKG_VERSION") }
                 }),
@@ -617,14 +762,18 @@ async fn connection(
 
 /// Runs one prompt on a fresh session, sending the answer's text to
 /// `text_tx` as it streams. `on_session` learns the session id, so the
-/// prompt can be cancelled. Resolves with Copilot's stop reason.
+/// prompt can be cancelled. Resolves with Copilot's stop reason, alongside
+/// what the answer cost (also when it failed or was cancelled part-way).
 async fn ask(
     conn: &Arc<Connection>,
     prompt: Vec<Value>,
     text_tx: mpsc::UnboundedSender<String>,
     on_session: impl FnOnce(&str),
-) -> Result<String, String> {
-    let session_id = conn.take_session().await?;
+) -> (Result<String, String>, SessionUsage) {
+    let session_id = match conn.take_session().await {
+        Ok(id) => id,
+        Err(e) => return (Err(e), SessionUsage::default()),
+    };
     // Have the next request's session ready while this one runs.
     conn.prepare_spare();
     lock(&conn.streams).insert(session_id.clone(), text_tx);
@@ -640,16 +789,20 @@ async fn ask(
         .await;
     // Also drops the text sender, which ends the caller's stream.
     conn.close_session(&session_id).await;
+    let usage = lock(&conn.usage).remove(&session_id).unwrap_or_default();
 
-    let stop = result?
-        .get("stopReason")
-        .and_then(Value::as_str)
-        .unwrap_or("end_turn")
-        .to_string();
-    match stop.as_str() {
-        "refusal" => Err("Copilot declined to answer.".into()),
-        _ => Ok(stop),
-    }
+    let result = result.and_then(|reply| {
+        let stop = reply
+            .get("stopReason")
+            .and_then(Value::as_str)
+            .unwrap_or("end_turn")
+            .to_string();
+        match stop.as_str() {
+            "refusal" => Err("Copilot declined to answer.".into()),
+            _ => Ok(stop),
+        }
+    });
+    (result, usage)
 }
 
 fn prompt_blocks(system_prompt: &str, history: &[HistoryMessage], user_message: &str, images: &[String]) -> Vec<Value> {
@@ -752,26 +905,33 @@ pub async fn copilot_models(
     Ok(CopilotModels { models: models.models.clone(), current: models.current.clone() })
 }
 
-/// Sends one prompt and streams the answer as `copilot_stream_chunk` events
-/// tagged with `request_id`, ending with a `done` event. Resolves with
-/// Copilot's stop reason.
-#[tauri::command]
-#[allow(clippy::too_many_arguments)]
-pub async fn copilot_prompt(
-    app: AppHandle,
-    state: State<'_, CopilotState>,
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptRequest {
     request_id: String,
     cli_path: Option<String>,
     model: Option<String>,
+    /// Monthly cap in AI credits; none for no cap.
+    credit_cap: Option<f64>,
+    /// The user's local month, "2026-12", which the cap counts within.
+    month: String,
     system_prompt: String,
     user_message: String,
     history: Vec<HistoryMessage>,
     images: Vec<String>,
+}
+
+/// Sends one prompt and streams the answer as `copilot_stream_chunk` events
+/// tagged with its request id, ending with a `done` event. Resolves with
+/// Copilot's stop reason.
+#[tauri::command]
+pub async fn copilot_prompt(
+    app: AppHandle,
+    state: State<'_, CopilotState>,
+    request: PromptRequest,
 ) -> Result<String, String> {
-    let result = run_prompt(
-        &app, &state, &request_id, cli_path, model, system_prompt, user_message, history, images,
-    )
-    .await;
+    let request_id = request.request_id.clone();
+    let result = run_prompt(&app, &state, request).await;
     let _ = app.emit(
         STREAM_EVENT,
         StreamChunk {
@@ -784,19 +944,29 @@ pub async fn copilot_prompt(
     result
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn run_prompt(
-    app: &AppHandle,
-    state: &CopilotState,
-    request_id: &str,
-    cli_path: Option<String>,
-    model: Option<String>,
-    system_prompt: String,
-    user_message: String,
-    history: Vec<HistoryMessage>,
-    images: Vec<String>,
-) -> Result<String, String> {
-    let request_id = request_id.to_string();
+async fn run_prompt(app: &AppHandle, state: &CopilotState, request: PromptRequest) -> Result<String, String> {
+    let PromptRequest {
+        request_id,
+        cli_path,
+        model,
+        credit_cap,
+        month,
+        system_prompt,
+        user_message,
+        history,
+        images,
+    } = request;
+    if !valid_month(&month) {
+        return Err(format!("\"{month}\" isn't a month"));
+    }
+    let ledger_file = ledger_path(app)?;
+    {
+        let _guard = lock(&state.ledger);
+        if let Some(reason) = read_ledger(&ledger_file, &month).over_cap(credit_cap) {
+            return Err(reason);
+        }
+    }
+
     let conn = connection(app, state, cli_path.as_deref(), model.as_deref()).await?;
     if !images.is_empty() && !conn.supports_images.load(Ordering::SeqCst) {
         return Err("This Copilot CLI doesn't accept images.".into());
@@ -814,14 +984,35 @@ async fn run_prompt(
     };
 
     let prompt = prompt_blocks(&system_prompt, &history, &user_message, &images);
-    let result = ask(&conn, prompt, tx, |session_id| {
+    let (result, usage) = ask(&conn, prompt, tx, |session_id| {
         lock(&state.active).insert(request_id.clone(), (conn.clone(), session_id.to_string()));
     })
     .await;
     lock(&state.active).remove(&request_id);
+
+    // Count what it cost, even if it failed or was cancelled part-way.
+    if usage != SessionUsage::default() {
+        let _guard = lock(&state.ledger);
+        let mut ledger = read_ledger(&ledger_file, &month);
+        ledger.add(usage);
+        if let Err(e) = write_ledger(&ledger_file, &ledger) {
+            eprintln!("{e}");
+        }
+    }
+
     // Every text event goes out before the caller's done event.
     let _ = forward.await;
     result
+}
+
+/// What Copilot has cost through EchoIdeal in `month` ("2026-12").
+#[tauri::command]
+pub fn copilot_usage(app: AppHandle, state: State<'_, CopilotState>, month: String) -> Result<CopilotUsage, String> {
+    if !valid_month(&month) {
+        return Err(format!("\"{month}\" isn't a month"));
+    }
+    let _guard = lock(&state.ledger);
+    Ok(read_ledger(&ledger_path(&app)?, &month).summary())
 }
 
 /// Stops a prompt started by `copilot_prompt`.
@@ -924,13 +1115,45 @@ mod tests {
             }
             (first, text)
         });
-        let stop = ask(&conn, prompt, tx, |_| {}).await.expect("answers");
+        let (result, usage) = ask(&conn, prompt, tx, |_| {}).await;
+        let stop = result.expect("answers");
         let (first, text) = collect.await.unwrap();
         eprintln!("stop: {stop}; first text after {first:?}; done after {:?}\nanswer: {text}", asked.elapsed());
+        eprintln!("cost: {:.4} AI credits, {} premium requests", usage.nano_aiu as f64 / NANO_AIU_PER_CREDIT, usage.premium_requests);
+        assert!(usage.nano_aiu > 0 || usage.premium_requests > 0.0, "Copilot reported no usage");
         conn.shutdown().await;
 
         assert_eq!(stop, "end_turn");
         assert!(text.to_lowercase().contains("red"), "answer: {text}");
+    }
+
+    #[test]
+    fn a_new_month_starts_from_zero() {
+        let mut ledger = UsageLedger::default().for_month("2026-12");
+        ledger.add(SessionUsage { nano_aiu: 2_500_000_000, premium_requests: 1.0 });
+        assert_eq!(ledger.clone().for_month("2026-12").answers, 1);
+        let january = ledger.for_month("2027-01");
+        assert_eq!((january.credits(), january.answers), (0.0, 0));
+    }
+
+    #[test]
+    fn the_cap_refuses_answers_once_it_is_used_up() {
+        let mut ledger = UsageLedger::default().for_month("2026-12");
+        ledger.add(SessionUsage { nano_aiu: 9_900_000_000, premium_requests: 0.0 });
+        assert!(ledger.over_cap(Some(10.0)).is_none(), "9.9 of 10 leaves room");
+        assert!(ledger.over_cap(None).is_none(), "no cap");
+        assert!(ledger.over_cap(Some(0.0)).is_none(), "0 means no cap");
+        // Soft cap: the answer that crosses it was allowed; the next isn't.
+        ledger.add(SessionUsage { nano_aiu: 350_000_000, premium_requests: 0.0 });
+        let reason = ledger.over_cap(Some(10.0)).expect("over");
+        assert!(reason.contains("10.25 of the 10 AI credits"), "{reason}");
+    }
+
+    #[test]
+    fn months_must_look_like_year_dash_month() {
+        assert!(valid_month("2026-12"));
+        assert!(!valid_month("2026/12"));
+        assert!(!valid_month("../x.js"));
     }
 
     #[test]

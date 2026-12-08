@@ -161,6 +161,7 @@ pub fn run() {
             copilot::copilot_models,
             copilot::copilot_prompt,
             copilot::copilot_cancel,
+            copilot::copilot_usage,
             copilot::copilot_stop,
             api::fetch_models,
             api::fetch_prompts,

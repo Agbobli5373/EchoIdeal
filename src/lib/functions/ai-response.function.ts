@@ -38,6 +38,48 @@ const ERROR_CHUNK_PREFIXES = [
   COPILOT_ERROR_PREFIX,
 ];
 
+// Origins whose APIs don't allow requests from a web page (no CORS headers): the
+// webview's fetch can't read their responses, so they go through Tauri's HTTP client.
+const corsBlockedOrigins = new Set<string>();
+
+/**
+ * Sends a provider request with the webview's fetch, falling back to Tauri's HTTP
+ * client (which sends from Rust, where CORS doesn't apply) when the webview reports a
+ * network error. Some APIs, NVIDIA's among them, send no CORS headers, and the webview
+ * then fails with only "Failed to fetch". Provider requests carry an Authorization or
+ * JSON content-type header, so the webview asks permission (a CORS preflight) before
+ * sending them: when that fails the request itself was never sent, and retrying it
+ * doesn't send it twice.
+ */
+export async function fetchProvider(
+  url: string,
+  init: RequestInit
+): Promise<Response> {
+  let origin: string | undefined;
+  try {
+    origin = new URL(url).origin;
+  } catch {
+    // Not a full URL: let Tauri's client report it.
+  }
+  if (!origin?.startsWith("http") || corsBlockedOrigins.has(origin)) {
+    return tauriFetch(url, init);
+  }
+  try {
+    return await fetch(url, init);
+  } catch (error) {
+    if (
+      init.signal?.aborted ||
+      (error instanceof Error && error.name === "AbortError")
+    ) {
+      throw error;
+    }
+    const response = await tauriFetch(url, init);
+    // It worked from Rust, so the webview was blocked: skip it next time.
+    corsBlockedOrigins.add(origin);
+    return response;
+  }
+}
+
 export function isAIErrorText(text: string): boolean {
   return ERROR_CHUNK_PREFIXES.some((prefix) => text.startsWith(prefix));
 }
@@ -412,11 +454,9 @@ export async function* fetchAIResponse(params: {
       }
     }
 
-    const fetchFunction = url?.includes("http") ? fetch : tauriFetch;
-
     let response;
     try {
-      response = await fetchFunction(url, {
+      response = await fetchProvider(url, {
         method: curlJson.method || "POST",
         headers,
         body: curlJson.method === "GET" ? undefined : JSON.stringify(bodyObj),

@@ -4,6 +4,7 @@ import { TrashIcon } from "lucide-react";
 import { Button, Input, Selection, SettingsRow } from "@/components";
 import { TYPE_PROVIDER } from "@/types";
 import { COPILOT_PROVIDER_ID } from "@/config";
+import { ModelCombobox } from "./ModelCombobox";
 
 // "api_version" → "Api version"
 const sentenceCase = (key: string) => {
@@ -28,9 +29,12 @@ export const ProviderRows = ({
   selected,
   onSelect,
   variables,
+  suggestModels = false,
 }: {
   /** "ai" or "stt": rows are anchored as ai-provider, ai-key, stt-provider… */
   idPrefix: string;
+  /** Offer the provider's own model list in the Model field (AI providers). */
+  suggestModels?: boolean;
   providerDesc: string;
   providers: TYPE_PROVIDER[];
   selected: SelectedProvider;
@@ -107,13 +111,23 @@ export const ProviderRows = ({
           title={sentenceCase(variable.key)}
           desc={`The ${variable.key.replace(/_/g, " ")} to use with ${providerName}.`}
           control={
-            <Input
-              className="h-8 w-60"
-              placeholder={`Enter ${variable.key.replace(/_/g, " ")}`}
-              aria-label={variable.value || variable.key}
-              value={valueOf(variable.key)}
-              onChange={(e) => setValue(variable.key, e.target.value)}
-            />
+            suggestModels && variable.key === "model" && current ? (
+              <ModelCombobox
+                className="w-60"
+                provider={current}
+                variables={selected?.variables ?? {}}
+                value={valueOf(variable.key)}
+                onChange={(value) => setValue(variable.key, value)}
+              />
+            ) : (
+              <Input
+                className="h-8 w-60"
+                placeholder={`Enter ${variable.key.replace(/_/g, " ")}`}
+                aria-label={variable.value || variable.key}
+                value={valueOf(variable.key)}
+                onChange={(e) => setValue(variable.key, e.target.value)}
+              />
+            )
           }
         />
       ))}

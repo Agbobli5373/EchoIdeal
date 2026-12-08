@@ -65,6 +65,7 @@ export const AIProviders = (settings: UseSettingsReturn) => {
         selected={settings.selectedAIProvider}
         onSelect={onSelect}
         variables={settings.variables}
+        suggestModels
       />
       {usingCopilot && (
         <CopilotRows
